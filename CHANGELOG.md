@@ -4,6 +4,16 @@ Releases are tagged with the MIS-DataCenter schema version the script
 provisions. The Handoff 365 setup guide references a specific release, so that
 the instructions match the script they describe.
 
+## v1.4.10
+
+- `MIS_HandoffEnabledLibraries` gains the column `IntegrationAppIds` (multiple lines of
+  plain text, no default): the per-library allow-list of the Handoff 365 Integration
+  API (Enterprise). The script also reports which accounts and groups can edit that
+  list; it changes no permissions.
+
+Upgrading: run the new script against your existing DataCenter site. It is
+idempotent and adds only what is missing; no data is changed.
+
 ## v1.4.9
 
 - `MIS_HandoffActivity.ActivityType` gains the choice `Exchange`, used by the

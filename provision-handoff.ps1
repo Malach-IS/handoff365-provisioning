@@ -824,7 +824,10 @@ function Ensure-MISMasterData {
 #        behaviour), so a tenant that is never backfilled behaves exactly as before.
 # 1.4.9: MIS_HandoffActivity.ActivityType gains the choice 'Exchange' (Handoff "Exchange" link:
 #        receive + share in one link, Enterprise). Existing lists get the choice added below.
-$HandoffSchemaVersion = "1.4.9"
+# 1.4.10: IntegrationAppIds (multiple lines of PLAIN text, no default) on
+#        MIS_HandoffEnabledLibraries -- Handoff Integration API allow-list per library.
+#        Add-only; the provisioner also REPORTS who can edit that list (changes nothing).
+$HandoffSchemaVersion = "1.4.10"
 
 # ---- Connect + shared core -------------------------------------------------
 
@@ -943,6 +946,10 @@ New-MISList -InternalName "MIS_HandoffEnabledLibraries" -ColumnsBlock {
     # Schema 1.4.8: library default for "Partner can close the link" on new shares.
     # Choice, NO default -- empty = inherit the tenant setting.
     Add-FieldIfMissing -ListName $list -FieldName "SharePartnerCanClose" -FieldType "Choice" -ExtraParams @{ Choices = @("Yes","No"); DefaultValue = "" }
+    # Schema 1.4.10: Integration API allow-list -- app IDs allowed to create links on this
+    # library, lowercase, ';'-separated, written by the Handoff server. Plain text (checked
+    # below), no default, not indexed (a Note column cannot be).
+    Add-FieldIfMissing -ListName $list -FieldName "IntegrationAppIds" -FieldType "Note"
 }
 
 # Existing tenants: Add-FieldIfMissing does NOT update an existing Choice field's choices,
@@ -966,6 +973,63 @@ if (Test-ListExists -ListName "MIS_HandoffEnabledLibraries") {
     }
     catch {
         Write-Warning "Could not verify/update Status choices: $($_.Exception.Message)"
+    }
+
+    # Schema 1.4.10: IntegrationAppIds must be PLAIN text. A rich-text column wraps values in
+    # HTML, which breaks the server's ';' list. Read back from SchemaXml (culture-independent).
+    # Test-FieldExists first: under -WhatIf the column was not added, and Get-PnPField could fall
+    # through to a same-named site column.
+    if (Test-FieldExists -ListName "MIS_HandoffEnabledLibraries" -FieldName "IntegrationAppIds") {
+        try {
+            $appIdsField = Get-PnPField -List "MIS_HandoffEnabledLibraries" -Identity "IntegrationAppIds" -ErrorAction Stop
+            if ($appIdsField.SchemaXml -notmatch 'RichText="TRUE"') {
+                Write-Host "  IntegrationAppIds is plain text." -ForegroundColor DarkGray
+            }
+            elseif ($PSCmdlet.ShouldProcess("MIS_HandoffEnabledLibraries/IntegrationAppIds", "Set plain text")) {
+                Set-PnPField -List "MIS_HandoffEnabledLibraries" -Identity "IntegrationAppIds" -Values @{ RichText = $false } | Out-Null
+                $appIdsField = Get-PnPField -List "MIS_HandoffEnabledLibraries" -Identity "IntegrationAppIds" -ErrorAction Stop
+                if ($appIdsField.SchemaXml -match 'RichText="TRUE"') {
+                    Write-Warning "IntegrationAppIds is still rich text -- set it to plain text by hand in the list settings."
+                } else {
+                    Write-Host "  IntegrationAppIds set to plain text." -ForegroundColor Green
+                }
+            }
+        }
+        catch {
+            Write-Warning "Could not verify IntegrationAppIds is plain text: $($_.Exception.Message)"
+        }
+    }
+
+    # REPORT ONLY (changes nothing): with the Handoff Integration API enabled, whoever can edit
+    # items of this list decides which apps may create links. Edit rights are read from the
+    # permission mask (EditListItems), never from localised permission-level names. Output:
+    # principal type and id only (group titles are customer-defined and may hold a name); the
+    # site's associated Members/Owners groups are labelled as such.
+    try {
+        $assocIds = @{}
+        foreach ($g in @(@{ R = "site Members group"; G = (Get-PnPGroup -AssociatedMemberGroup) }, @{ R = "site Owners group"; G = (Get-PnPGroup -AssociatedOwnerGroup) })) {
+            if ($g.G) { $assocIds[[int]$g.G.Id] = $g.R }
+        }
+        $regList = Get-PnPList -Identity "MIS_HandoffEnabledLibraries" -Includes HasUniqueRoleAssignments -ErrorAction Stop
+        $null = Get-PnPProperty -ClientObject $regList -Property RoleAssignments
+        $editors = @()
+        foreach ($ra in @($regList.RoleAssignments)) {
+            $null = Get-PnPProperty -ClientObject $ra -Property Member, RoleDefinitionBindings
+            $canEdit = @($ra.RoleDefinitionBindings | Where-Object {
+                $null = Get-PnPProperty -ClientObject $_ -Property BasePermissions
+                $_.BasePermissions.Has([Microsoft.SharePoint.Client.PermissionKind]::EditListItems) }).Count -gt 0
+            if (-not $canEdit) { continue }
+            $m = $ra.Member
+            $label = "$($m.PrincipalType) id $($m.Id)"
+            if ($assocIds.ContainsKey([int]$m.Id)) { $label += " ($($assocIds[[int]$m.Id]))" }
+            $editors += $label
+        }
+        Write-Host ("  Report: {0} principal(s) can edit MIS_HandoffEnabledLibraries items (unique permissions: {1}). " -f $editors.Count, $regList.HasUniqueRoleAssignments) -ForegroundColor Cyan
+        Write-Host "  With the Integration API enabled, they decide which apps may create links. No permission was changed." -ForegroundColor Cyan
+        foreach ($e in $editors) { Write-Host "    - $e" }
+    }
+    catch {
+        Write-Warning "Could not read the permissions of MIS_HandoffEnabledLibraries: $($_.Exception.Message)"
     }
 }
 
